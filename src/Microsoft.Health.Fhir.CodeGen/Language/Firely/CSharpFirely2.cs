@@ -3145,7 +3145,7 @@ public sealed class CSharpFirely2 : ILanguage, IFileHashTestable
         _writer.IncreaseIndent();
         _writer.WriteLineIndented($"throw CodedValidationException.FromTypes(typeof({ei.PropertyType.PropertyTypeString}), Overflow[\"{ei.FhirElementName}\"]);");
         _writer.DecreaseIndent();
-        _writer.WriteLineIndented(ei.PropertyType is not ListTypeReference ? $"return _{ei.PropertyName}{(ei.Required ? "!" : "")};" : $"return LazyInitializer.EnsureInitialized(ref _{ei.PropertyName}, () => []);");
+        _writer.WriteLineIndented(ei.PropertyType is not ListTypeReference ? $"return _{ei.PropertyName}{(ei.Required ? "!" : "")};" : $"return LazyInitializer.EnsureInitialized(ref _{ei.PropertyName}, static () => []);");
 
         CloseScope();
 
