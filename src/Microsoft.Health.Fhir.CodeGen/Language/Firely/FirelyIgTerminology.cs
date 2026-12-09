@@ -75,7 +75,7 @@ public class FirelyIgTerminology : ILanguage
 
         foreach (CodeSystem cs in dc.CodeSystemsByUrl.Values.Where(InMainPackage).OrderBy(cs => cs.Url))
         {
-            Write(_nameOverrides.GetValueOrDefault(cs.Url) ?? cs.Name ?? cs.Id, cs.Description, cs.ValueSet, cs.Url, Flatten(cs.Url, cs.Concept).ToArray());
+            Write(_nameOverrides.TryGetValue(cs.Url, out string? fixedName) ? fixedName : cs.Name ?? cs.Id, cs.Description, cs.ValueSet, cs.Url, Flatten(cs.Url, cs.Concept).ToArray());
         }
 
         foreach (ValueSet unexpanded in dc.ValueSetsByVersionedUrl.Values.Where(InMainPackage).OrderBy(vs => vs.Url))
@@ -169,7 +169,7 @@ public class FirelyIgTerminology : ILanguage
 
     private static string Doc(string? s, string indent = "") => string.IsNullOrEmpty(s)
         ? "MISSING DESCRIPTION"
-        : System.Security.SecurityElement.Escape(s).ReplaceLineEndings("\n" + indent + "/// ");
+        : System.Security.SecurityElement.Escape(s).Replace("\r\n", "\n").Replace("\n", "\n" + indent + "/// ");
 
     private static IEnumerable<Lit> Flatten(string system, IEnumerable<CodeSystem.ConceptDefinitionComponent> concepts)
     {
