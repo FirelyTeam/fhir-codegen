@@ -11,7 +11,7 @@ namespace Microsoft.Health.Fhir.CodeGen.Language.Firely;
 
 /// <summary>
 /// Firely SDK style enums ([FhirEnumeration]/[EnumLiteral]) for the CodeSystems and ValueSets
-/// defined in the main package (e.g. hl7.fhir.uv.tools.r4).
+/// defined in the input IG package (e.g. hl7.fhir.uv.tools.r5), not in the dependencies it resolves.
 /// </summary>
 public class FirelyIgTerminology : ILanguage
 {
