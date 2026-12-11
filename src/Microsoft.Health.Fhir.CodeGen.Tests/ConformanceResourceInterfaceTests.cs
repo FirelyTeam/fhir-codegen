@@ -3,6 +3,7 @@
 //     Licensed under the MIT License (MIT). See LICENSE in the repo root for license information.
 // </copyright>
 
+using System.Collections.Concurrent;
 using System.IO;
 using FluentAssertions;
 using Hl7.Fhir.Model;
@@ -21,6 +22,13 @@ namespace Microsoft.Health.Fhir.CodeGen.Tests;
 public class ConformanceResourceInterfaceTests
 {
     private const string _fileName = "ConformanceResourceInterfaces.cs";
+    private const string _canonicalResourceFileName = "ICanonicalResource.cs";
+
+    /// <summary>The loaded definitions and the generated files of interest (null when not written).</summary>
+    private record Generation(DefinitionCollection Definitions, Dictionary<string, string?> Files);
+
+    /// <summary>Load and generate each release once for all tests in this class.</summary>
+    private static readonly ConcurrentDictionary<string, Lazy<Task<Generation>>> _generations = new();
 
     [Theory]
     [Trait("Category", "Generation")]
@@ -28,7 +36,7 @@ public class ConformanceResourceInterfaceTests
     [InlineData("R4")]
     public async Task CodegenSuperExtensionIsLoaded(string release)
     {
-        DefinitionCollection dc = await Load(release);
+        DefinitionCollection dc = (await GetGeneration(release)).Definitions;
 
         Extension? super = dc.ResourcesByName["Measure"].BaseDefinitionElement.GetExtension(CommonDefinitions.ExtUrlCodegenSuper);
 
@@ -88,17 +96,15 @@ public class ConformanceResourceInterfaceTests
     [Trait("Category", "Generation")]
     public async Task R4BHasNoMarkersAndGetsNoDeclarations()
     {
-        string directory = await GenerateToDirectory("R4B");
-
-        File.Exists(Path.Combine(directory, "Generated", _fileName)).Should().BeFalse();
+        (await GetGeneration("R4B")).Files[_fileName].Should().BeNull();
     }
 
     [Fact]
     [Trait("Category", "Generation")]
     public async Task R5DeclaresTheImplementersOfCanonicalResource()
     {
-        string directory = await GenerateToDirectory("R5");
-        string generated = File.ReadAllText(Path.Combine(directory, "Generated", _fileName));
+        Generation generation = await GetGeneration("R5");
+        string generated = generation.Files[_fileName]!;
 
         generated.Should().Contain("public partial class Measure : IVersionableConformanceResource;");
         generated.Should().Contain("public partial class NamingSystem : IVersionableConformanceResource;");
@@ -109,7 +115,7 @@ public class ConformanceResourceInterfaceTests
         // MedicationKnowledge.name exists, but is a list
         generated.Should().Contain("MedicationKnowledge.NameElement is incompatible with IConformanceResource.name.");
 
-        string canonicalResource = File.ReadAllText(Path.Combine(directory, "Generated", "ICanonicalResource.cs"));
+        string canonicalResource = generation.Files[_canonicalResourceFileName]!;
 
         canonicalResource.Should().Contain("public interface ICanonicalResource : Hl7.Fhir.Model.IConformanceResource");
         canonicalResource.Should().Contain("new string? Url { get; set; }");
@@ -119,7 +125,13 @@ public class ConformanceResourceInterfaceTests
         canonicalResource.Should().Contain("    string? Version { get; set; }");
     }
 
-    private static async Task<DefinitionCollection> Load(string release)
+    private static Task<Generation> GetGeneration(string release) =>
+        _generations.GetOrAdd(release, r => new Lazy<Task<Generation>>(() => LoadAndGenerate(r))).Value;
+
+    private static async Task<string> Generate(string release) =>
+        (await GetGeneration(release)).Files[_fileName] ?? throw new Exception($"{_fileName} was not generated for {release}");
+
+    private static async Task<Generation> LoadAndGenerate(string release)
     {
         string[] entries = release switch
         {
@@ -131,28 +143,38 @@ public class ConformanceResourceInterfaceTests
         };
 
         PackageLoader loader = new(new() { FhirCacheDirectory = GenerationTestBase.CachePath });
-        DefinitionCollection? dc = await loader.LoadPackages(entries);
-
-        return dc ?? throw new Exception($"Failed to load FHIR {release}");
-    }
-
-    private static async Task<string> GenerateToDirectory(string release)
-    {
-        DefinitionCollection dc = await Load(release);
+        DefinitionCollection dc = await loader.LoadPackages(entries)
+            ?? throw new Exception($"Failed to load FHIR {release}");
 
         string directory = Path.Combine(Path.GetTempPath(), "fhir-codegen-tests", $"conformance-{release}-{Guid.NewGuid():N}");
 
-        FirelyGenOptions options = new()
+        try
         {
-            Subset = CSharpFirelyCommon.GenSubset.Satellite,
-            OutputDirectory = directory,
-        };
+            FirelyGenOptions options = new()
+            {
+                Subset = CSharpFirelyCommon.GenSubset.Satellite,
+                OutputDirectory = directory,
+            };
 
-        new CSharpFirely2().Export(options, dc);
+            new CSharpFirely2().Export(options, dc);
 
-        return directory;
+            // the writer uses the platform newline; normalize so the assertions hold on every OS
+            Dictionary<string, string?> files = [];
+
+            foreach (string name in new[] { _fileName, _canonicalResourceFileName })
+            {
+                string path = Path.Combine(directory, "Generated", name);
+                files[name] = File.Exists(path) ? File.ReadAllText(path).ReplaceLineEndings("\n") : null;
+            }
+
+            return new Generation(dc, files);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
     }
-
-    private static async Task<string> Generate(string release) =>
-        File.ReadAllText(Path.Combine(await GenerateToDirectory(release), "Generated", _fileName));
 }
