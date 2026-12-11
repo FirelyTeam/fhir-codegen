@@ -603,6 +603,12 @@ public sealed class CSharpFirely2 : ILanguage, IFileHashTestable
             WriteInterfaces(_info.InterfacesByName.Values, ref dummy, subset);
         }
 
+        if (options.ExportStructures.Contains(FhirArtifactClassEnum.Resource) &&
+            subset.HasFlag(GenSubset.Satellite))
+        {
+            WriteConformanceResourceInterfaces(dummy);
+        }
+
         if (subset.HasFlag(GenSubset.Satellite))
         {
             WriteModelInfo(allPrimitives, allComplexTypes, allResources);
@@ -1410,6 +1416,257 @@ public sealed class CSharpFirely2 : ILanguage, IFileHashTestable
     }
 
 
+    /// <summary>
+    /// A member of the hand-written <c>Hl7.Fhir.Model.IConformanceResource</c> and
+    /// <c>IVersionableConformanceResource</c> interfaces in the Firely SDK Base assembly.
+    /// </summary>
+    /// <param name="FhirElementName">The FHIR element the member maps to.</param>
+    /// <param name="PropertyName">The name of the element property.</param>
+    /// <param name="PropertyType">The type of the element property.</param>
+    /// <param name="HelperName">The name of the primitive helper property, if any.</param>
+    /// <param name="HelperType">The type of the primitive helper property, if any.</param>
+    private record ConformanceResourceMember(
+        string FhirElementName,
+        string PropertyName,
+        string PropertyType,
+        string? HelperName = null,
+        string? HelperType = null);
+
+    private const string _conformanceInterface = "IConformanceResource";
+    private const string _canonicalResourceInterface = "CanonicalResource";
+    private const string _versionableConformanceInterface = "IVersionableConformanceResource";
+
+    /// <summary>
+    /// The members of <c>IConformanceResource</c>. These interfaces are defined in the SDK rather than
+    /// in the specification, so the member list is fixed here.
+    /// </summary>
+    private static readonly ConformanceResourceMember[] _conformanceResourceMembers =
+    [
+        new("url", "UrlElement", "Hl7.Fhir.Model.FhirUri", "Url", "string"),
+        new("name", "NameElement", "Hl7.Fhir.Model.FhirString", "Name", "string"),
+        new("status", "StatusElement", "Code<Hl7.Fhir.Model.PublicationStatus>", "Status", "Hl7.Fhir.Model.PublicationStatus?"),
+        new("experimental", "ExperimentalElement", "Hl7.Fhir.Model.FhirBoolean", "Experimental", "bool?"),
+        new("date", "DateElement", "Hl7.Fhir.Model.FhirDateTime", "Date", "string"),
+        new("publisher", "PublisherElement", "Hl7.Fhir.Model.FhirString", "Publisher", "string"),
+        new("contact", "Contact", "List<Hl7.Fhir.Model.ContactDetail>"),
+        new("description", "DescriptionElement", "Hl7.Fhir.Model.Markdown", "Description", "string"),
+        new("useContext", "UseContext", "List<Hl7.Fhir.Model.UsageContext>"),
+        new("purpose", "PurposeElement", "Hl7.Fhir.Model.Markdown", "Purpose", "string"),
+    ];
+
+    /// <summary>The property names of <see cref="_conformanceResourceMembers"/>, which CanonicalResource redeclares with <c>new</c>.</summary>
+    private static readonly HashSet<string> _conformanceResourceMemberNames =
+        [.. _conformanceResourceMembers.SelectMany(m => new string?[] { m.PropertyName, m.HelperName }).OfType<string>()];
+
+    /// <summary>The member that <c>IVersionableConformanceResource</c> adds.</summary>
+    private static readonly ConformanceResourceMember _versionMember =
+        new("version", "VersionElement", "Hl7.Fhir.Model.FhirString", "Version", "string");
+
+    /// <summary>
+    /// Members that the SDK implements by hand for a resource that lacks the element, so no stub
+    /// may be generated for them. NamingSystem has no url before R5; the SDK derives it from the
+    /// preferred uniqueId.
+    /// </summary>
+    private static readonly HashSet<(string Resource, string Element)> _conformanceMembersImplementedByHand =
+    [
+        ("NamingSystem", "url"),
+    ];
+
+    /// <summary>Gets the canonical resources in the loaded release.</summary>
+    /// <remarks>
+    /// R5 and later declare them with the <c>structuredefinition-implements</c> extension pointing to the
+    /// CanonicalResource (or MetadataResource) interface. STU3 and R4 mark them with the
+    /// <c>structuredefinition-codegen-super</c> extension on <c>baseDefinition</c> with the value MetadataResource.
+    /// R4B has neither, so nothing is returned.
+    /// </remarks>
+    private IEnumerable<StructureDefinition> GetCanonicalResources()
+    {
+        if (_info.InterfacesByName.TryGetValue(_canonicalResourceInterface, out StructureDefinition? canonicalResource))
+        {
+            return _info.ResourcesForInterface(canonicalResource);
+        }
+
+        return _info.ResourcesByName.Values.Where(sd =>
+            sd.BaseDefinitionElement?.GetExtension(CommonDefinitions.ExtUrlCodegenSuper)?.Value is FhirString { Value: "MetadataResource" });
+    }
+
+    /// <summary>
+    /// Write the declarations that make every canonical resource implement the SDK's
+    /// <c>IConformanceResource</c>, or <c>IVersionableConformanceResource</c> when it has a
+    /// <c>version</c> element. Members the resource does not have become explicit interface
+    /// implementations whose getter returns null and whose setter throws.
+    /// </summary>
+    /// <param name="writtenModels">The models written so far.</param>
+    private void WriteConformanceResourceInterfaces(Dictionary<string, WrittenModelInfo> writtenModels)
+    {
+        List<StructureDefinition> canonicalResources = GetCanonicalResources()
+            .Where(sd => writtenModels.ContainsKey(sd.Name))
+            .OrderBy(sd => sd.Name, StringComparer.Ordinal)
+            .ToList();
+
+        if (canonicalResources.Count == 0)
+        {
+            return;
+        }
+
+        string filename = Path.Combine(_exportDirectory, "Generated", "ConformanceResourceInterfaces.cs");
+
+        _modelWriter.WriteLineIndented("// ConformanceResourceInterfaces.cs");
+
+        using Stream stream = _generateHashesInsteadOfOutput
+            ? new MemoryStream()
+            : new FileStream(filename, FileMode.Create);
+        using ExportStreamWriter writer = new(stream);
+
+        if (_generateHashesInsteadOfOutput)
+        {
+            writer.NewLine = "\r\n";
+        }
+
+        _writer = writer;
+
+        WriteHeaderComplexDataType();
+
+        WriteNamespaceOpen();
+
+        foreach (StructureDefinition resourceSd in canonicalResources)
+        {
+            WriteConformanceResourceInterface(resourceSd);
+        }
+
+        WriteNamespaceClose();
+
+        WriteFooter();
+
+        if (_generateHashesInsteadOfOutput)
+        {
+            writer.Flush();
+
+            // generate the hash
+            string hash = FileSystemUtils.GenerateSha256(stream);
+            _fileHashes.Add(filename[_exportDirectory.Length..], hash);
+
+            writer.Close();
+        }
+        else
+        {
+            writer.Flush();
+            writer.Close();
+        }
+    }
+
+    /// <summary>Write the conformance resource interface declaration for a single canonical resource.</summary>
+    /// <param name="resourceSd">The canonical resource.</param>
+    private void WriteConformanceResourceInterface(StructureDefinition resourceSd)
+    {
+        string resourceExportName = resourceSd.Name.ToPascalCase();
+
+        Dictionary<string, ElementDefinition> resourceElements = resourceSd.cgElements(topLevelOnly: true)
+            .ToDictionary(e => e.cgName(removeChoiceMarker: true));
+
+        // only a single string version makes a resource versionable; version itself never needs a stub
+        bool isVersionable = implements(_versionMember, out _);
+
+        List<(ConformanceResourceMember Member, WrittenElementInfo? ResourceEi)> stubs = [];
+
+        foreach (ConformanceResourceMember member in _conformanceResourceMembers)
+        {
+            // the public property of the resource implements the interface member
+            if (implements(member, out WrittenElementInfo? resourceEi))
+            {
+                continue;
+            }
+
+            if ((resourceEi == null) && _conformanceMembersImplementedByHand.Contains((resourceSd.Name, member.FhirElementName)))
+            {
+                continue;
+            }
+
+            stubs.Add((member, resourceEi));
+        }
+
+        string interfaceName = isVersionable ? _versionableConformanceInterface : _conformanceInterface;
+
+        if (stubs.Count == 0)
+        {
+            _writer.WriteLineIndented($"public partial class {resourceExportName} : {interfaceName};");
+            _writer.WriteLine();
+            return;
+        }
+
+        _writer.WriteLineIndented($"public partial class {resourceExportName} : {interfaceName}");
+        OpenScope();
+
+        foreach ((ConformanceResourceMember member, WrittenElementInfo? resourceEi) in stubs)
+        {
+            bool isList = member.HelperName == null;
+
+            string message = resourceEi == null
+                ? NotImplementedMessage(resourceExportName, _conformanceInterface, member.FhirElementName)
+                : IncompatibleMessage(resourceExportName, resourceEi.PropertyName, _conformanceInterface, member.FhirElementName);
+
+            WriteThrowingInterfaceProperty(
+                isList ? member.PropertyType : WithNullabilityMarking(member.PropertyType),
+                _conformanceInterface, member.PropertyName, isList, message, withRemarks: resourceEi != null);
+
+            if (member.HelperName != null)
+            {
+                WriteThrowingInterfaceProperty(
+                    WithNullabilityMarking(member.HelperType!),
+                    _conformanceInterface, member.HelperName, isList: false, message, withRemarks: resourceEi != null);
+            }
+        }
+
+        CloseScope();
+
+        // true when the resource has the element with the type of the interface member;
+        // resourceEi is the resource's element, or null when it has none
+        bool implements(ConformanceResourceMember member, out WrittenElementInfo? resourceEi)
+        {
+            resourceEi = resourceElements.TryGetValue(member.FhirElementName, out ElementDefinition? resourceEd)
+                ? BuildElementInfo(resourceExportName, resourceEd)
+                : null;
+
+            return resourceEi?.PropertyType.PropertyTypeString == member.PropertyType;
+        }
+    }
+
+    private static string NotImplementedMessage(string resourceName, string interfaceName, string fhirElementName) =>
+        $"Resource {resourceName} does not implement {interfaceName}.{fhirElementName}";
+
+    private static string IncompatibleMessage(string resourceName, string resourcePropertyName, string interfaceName, string fhirElementName) =>
+        $"{resourceName}.{resourcePropertyName} is incompatible with {interfaceName}.{fhirElementName}.";
+
+    /// <summary>
+    /// Write an explicit interface implementation for a member the resource cannot provide: the getter
+    /// returns null (or an empty list) and the setter throws.
+    /// </summary>
+    private void WriteThrowingInterfaceProperty(
+        string propertyType,
+        string interfaceName,
+        string propertyName,
+        bool isList,
+        string message,
+        bool withRemarks)
+    {
+        if (withRemarks)
+        {
+            WriteIndentedComment(message, isSummary: false, isRemarks: true);
+        }
+
+        if (isList)
+        {
+            _writer.WriteLineIndented("[AllowNull]");
+        }
+
+        _writer.WriteLineIndented("[IgnoreDataMember]");
+        _writer.WriteLineIndented($"{propertyType} {interfaceName}.{propertyName}");
+        OpenScope();
+        _writer.WriteLineIndented($"get => {(isList ? "[]" : "null")};");
+        _writer.WriteLineIndented($"set => throw new NotImplementedException(\"{message}\");");
+        CloseScope();
+    }
+
     /// <summary>Write C# classes for FHIR resources.</summary>
     /// <param name="complexes">    The complex data types.</param>
     /// <param name="writtenModels">[in,out] The written models.</param>
@@ -1599,7 +1856,11 @@ public sealed class CSharpFirely2 : ILanguage, IFileHashTestable
 
         if (parentInterface == null)
         {
-            _writer.WriteLineIndented($"public interface {exportName}");
+            // CanonicalResource derives from the SDK's IConformanceResource, so that it is the single
+            // interface for canonical resources across releases.
+            _writer.WriteLineIndented(complexName == _canonicalResourceInterface
+                ? $"public interface {exportName} : {Namespace}.{_conformanceInterface}"
+                : $"public interface {exportName}");
         }
         else
         {
@@ -1756,37 +2017,17 @@ public sealed class CSharpFirely2 : ILanguage, IFileHashTestable
             CloseScope();
         }
 
-        void writeIncompatibleGetterSetter(string propertyType, string propertyName, bool allowNull)
-        {
-            string message = $"{resourceExportName}.{resourceEi.PropertyName} is incompatible with " +
-                             $"{interfaceExportName}.{interfaceEi.FhirElementName}.";
-            WriteIndentedComment(message, isSummary: false, isRemarks: true);
+        void writeIncompatibleGetterSetter(string propertyType, string propertyName, bool allowNull) =>
+            WriteThrowingInterfaceProperty(
+                propertyType, interfaceExportName, propertyName, allowNull,
+                IncompatibleMessage(resourceExportName, resourceEi.PropertyName, interfaceExportName, interfaceEi.FhirElementName),
+                withRemarks: true);
 
-            if (allowNull)
-                _writer.WriteLineIndented("[AllowNull]");
-            _writer.WriteLineIndented("[IgnoreDataMember]");
-            _writer.WriteLineIndented($"{propertyType} {interfaceExportName}.{propertyName}");
-
-            OpenScope();
-            _writer.WriteLineIndented($"get => {emptyInterfaceType()};");
-            _writer.WriteLineIndented($"set => throw new NotImplementedException(\"{message}\");");
-            CloseScope();
-        }
-
-        string emptyInterfaceType() => interfaceEi.PropertyType is ListTypeReference ? "[]" : "null";
-
-        void writeEmptyGetterAndSetter(string propertyType, string propertyName, bool allowNull)
-        {
-            if (allowNull)
-                _writer.WriteLineIndented("[AllowNull]");
-            _writer.WriteLineIndented("[IgnoreDataMember]");
-            _writer.WriteLineIndented($"{propertyType} {interfaceExportName}.{propertyName}");
-            OpenScope();
-            _writer.WriteLineIndented($"get => {emptyInterfaceType()};");
-            _writer.WriteLineIndented($"set => throw new NotImplementedException(\"Resource {resourceExportName}" +
-                                      $" does not implement {interfaceExportName}.{interfaceEi.FhirElementName}\");");
-            CloseScope();
-        }
+        void writeEmptyGetterAndSetter(string propertyType, string propertyName, bool allowNull) =>
+            WriteThrowingInterfaceProperty(
+                propertyType, interfaceExportName, propertyName, allowNull,
+                NotImplementedMessage(resourceExportName, interfaceExportName, interfaceEi.FhirElementName),
+                withRemarks: false);
     }
 
     private static string WithNullabilityMarking(string type) => type.EndsWith("?") ? type : type + "?";
@@ -1819,7 +2060,7 @@ public sealed class CSharpFirely2 : ILanguage, IFileHashTestable
                 WriteIndentedComment(element.Short.Replace("{{title}}", structureName));
                 _writer.WriteLineIndented($"/// <remarks>This uses the native .NET datatype, rather than the FHIR equivalent</remarks>");
 
-                _writer.WriteLineIndented($"{WithNullabilityMarking(eiPtr.ConveniencePropertyTypeString)} {ei.PrimitiveHelperName} {{ get; set; }}");
+                _writer.WriteLineIndented($"{newModifier(ei.PrimitiveHelperName)}{WithNullabilityMarking(eiPtr.ConveniencePropertyTypeString)} {ei.PrimitiveHelperName} {{ get; set; }}");
                 _writer.WriteLine();
             }
 
@@ -1828,9 +2069,15 @@ public sealed class CSharpFirely2 : ILanguage, IFileHashTestable
                 ? ei.PropertyType.PropertyTypeString
                 : WithNullabilityMarking(ei.PropertyType.PropertyTypeString);
             _writer.WriteLineIndented("[AllowNull]");
-            _writer.WriteLineIndented($"{typ} {ei.PropertyName} {{ get; set; }}");
+            _writer.WriteLineIndented($"{newModifier(ei.PropertyName)}{typ} {ei.PropertyName} {{ get; set; }}");
             _writer.WriteLine();
         }
+
+        // members that hide a member of the IConformanceResource base interface need the new modifier
+        string newModifier(string? memberName) =>
+            (structureName == _canonicalResourceInterface) && (memberName != null) && _conformanceResourceMemberNames.Contains(memberName)
+                ? "new "
+                : string.Empty;
     }
 
     private void WriteComponentComment(ComponentDefinition cd)
