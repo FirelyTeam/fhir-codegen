@@ -19,6 +19,7 @@ public static class CommonDefinitions
 
     public const string ExtUrlIsInterface = "http://hl7.org/fhir/StructureDefinition/structuredefinition-interface";
     public const string ExtUrlImplements = "http://hl7.org/fhir/StructureDefinition/structuredefinition-implements";
+    public const string ExtUrlCodegenSuper = "http://hl7.org/fhir/StructureDefinition/structuredefinition-codegen-super";
 
     public const string ExtUrlBestPractice = "http://hl7.org/fhir/StructureDefinition/elementdefinition-bestpractice";
     public const string ExtUrlBestPracticeExplanation = "http://hl7.org/fhir/StructureDefinition/elementdefinition-bestpractice-explanation";

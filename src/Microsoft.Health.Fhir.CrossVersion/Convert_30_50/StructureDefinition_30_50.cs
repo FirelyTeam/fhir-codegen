@@ -198,6 +198,11 @@ public class StructureDefinition_30_50 : ICrossVersionProcessor<StructureDefinit
 
 			case "baseDefinition":
 				current.BaseDefinitionElement = new Canonical(node.Text);
+				// the source node merges _baseDefinition into this node, so its extensions (such as codegen-super) are children
+				foreach (ISourceNode child in node.Children())
+				{
+					_converter._element.Process(child, current.BaseDefinitionElement);
+				}
 				break;
 
 			case "_baseDefinition":
