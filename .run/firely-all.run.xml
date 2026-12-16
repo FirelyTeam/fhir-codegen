@@ -6,6 +6,7 @@
     <toRun name="fhir-codegen: Firely 5.x R4B" type="LaunchSettings" />
     <toRun name="fhir-codegen: Firely 5.x R5" type="LaunchSettings" />
     <toRun name="fhir-codegen: Firely 5.x STU3" type="LaunchSettings" />
+    <toRun name="fhir-codegen: Firely Tools IG Terminology" type="LaunchSettings" />
     <method v="2" />
   </configuration>
 </component>
